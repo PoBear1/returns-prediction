@@ -17,8 +17,8 @@ device = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.i
 symbol_name: str = argv[1]
 
 returns_data: tuple[model.returns_dataset, model.returns_dataset] = (
-	model.returns_dataset(f'test/{'un' if not signed else ''}signed_returns_{num_rets}/{symbol_name}_returns_train.parquet'),
-	model.returns_dataset(f'test/{'un' if not signed else ''}signed_returns_{num_rets}/{symbol_name}_returns_test.parquet')
+	model.returns_dataset([f'test/{'un' if not signed else ''}signed_returns_{num_rets}/{symbol_name}_returns_train.parquet']),
+	model.returns_dataset([f'test/{'un' if not signed else ''}signed_returns_{num_rets}/{symbol_name}_returns_test.parquet'])
 )
 
 returns_dataloaders: tuple[DataLoader, DataLoader] = (
@@ -26,7 +26,7 @@ returns_dataloaders: tuple[DataLoader, DataLoader] = (
 	DataLoader(returns_data[1], batch_size = batch_size)
 )
 
-lr: float = 10
+lr: float = 0.1
 
 model_trainer: model.generator_trainer = model.generator_trainer(returns_dataloaders, lr, momentum = 0.01, in_size = num_rets, lmbd = 0.1, eta = 10, warmups = 40, multi = 1000, device = device)
 for t in range(epochs):
@@ -35,5 +35,5 @@ for t in range(epochs):
 	for loss, current in history:
 		print(f"loss: {loss:>7f}  [{current:>5d}/{size:>5d}]")
 	test_loss, uncertainty_size, mean_size = model_trainer.test()
-	print(f"Test Error: \n Avg loss: {test_loss:>8f}, Average uncertainty: {uncertainty_size:>8f}, Average mean: {mean_size:>8f} \n")
+	print(f"Test Error: \n Avg loss: {test_loss:>8f}, Average uncertainty: {uncertainty_size}, Average mean: {mean_size} \n")
 model_trainer.drop_parameters(f'model/{symbol_name}_{num_rets}_model_params.pth')

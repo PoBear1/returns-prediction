@@ -44,9 +44,11 @@ class t_loss_function(nn.Module):
 		var_reg: torch.Tensor = self.lmbd * (torch.diagonal(cov_output, dim1 = -2, dim2 = -1) ** 2).sum(dim = -1)
 		covar_reg: torch.Tensor = self.sigma * torch.abs(cov_prec[..., offdiag_mask]).sum(dim = -1)
 		mean_reg: torch.Tensor = self.eta * (deviations.abs().sum(dim = -1))
-		return (log_error + var_reg + covar_reg + mean_reg).mean()
+		# return (log_error + var_reg + covar_reg + mean_reg).mean()
+		return mean_reg.mean()
 class feedforward_block(nn.Module):
 	def __init__(self, res_block: nn.Sequential, proj_block: nn.Linear, norm_block: nn.LayerNorm) -> None:
+		super().__init__()
 		self.res_block = res_block
 		self.proj_block = proj_block
 		self.norm_block = norm_block
@@ -141,7 +143,7 @@ class feedforward_generation(nn.Module):
 		mean_output: torch.Tensor = self.mean_head_final_project(head_output)
 
 		# cov head
-		cov_output: torch.Tensor = body_output[-1]
+		cov_output: torch.Tensor = body_output
 		for block in self.cov_head_stacks:
 			cov_output = block(cov_output)
 		raw_cov_output: torch.Tensor = self.cov_head_final_project(cov_output)
@@ -160,9 +162,9 @@ class exp_lr_scheduler(optim.lr_scheduler._LRScheduler):
 		scale: float = np.maximum(np.minimum(1 / np.sqrt(step), step / np.sqrt(self.warmup)) * self.multi, self.min_lr)
 		return [base_lr * scale for base_lr in self.base_lrs]
 class generator_trainer:
-	def __init__(self, dataloader: tuple[DataLoader, DataLoader], lr: float = 0.001, momentum: float = 0.01, lmbd: float = 0.01, eta: float = 0.1, in_size: int = 9, warmups: int = 4000, multi: float = 1.0, device: str = "cpu") -> None:
+	def __init__(self, dataloader: tuple[DataLoader, DataLoader], lr: float = 0.001, momentum: float = 0.01, lmbd: float = 0.01, sigma: float = 0.1, eta: float = 0.1, in_size: int = 9, warmups: int = 4000, multi: float = 1.0, device: str = "cpu") -> None:
 		self.model: nn.Module = (feedforward_generation)(device, in_size).to(device)
-		self.loss_fn: nn.Module = (t_loss_function)(lmbd, eta).to(device)
+		self.loss_fn: nn.Module = (t_loss_function)(lmbd, sigma, eta).to(device)
 		self.optimiser: optim.Optimizer = optim.SGD(self.model.parameters(), lr = lr, momentum = momentum, weight_decay = 0.0)
 		# self.optimiser: optim.Optimizer = optim.Adam(self.model.parameters(), lr = lr, beta = (0.9, 0.98), eps = 1e-9, weight_decay = 0.0)
 		self.scheduler: optim.lr_scheduler._LRScheduler = exp_lr_scheduler(self.optimiser, warmups, multi, min_lr = 0.0)

@@ -1,0 +1,1 @@
+We use PCA on a sequence of 
