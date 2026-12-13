@@ -3,3 +3,5 @@
 .env
 .vscode
 *.parquet
+.mypy_cache
+wandb

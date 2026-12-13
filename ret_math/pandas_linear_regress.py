@@ -1,11 +1,15 @@
-import pandas as pd
 import numpy as np
+import pandas as pd
 import torch
-import torch.optim as optim
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.optim as optim
 from jaxtyping import Float
 from scipy.signal import lfilter
+from collections.abc import Callable
+from typing import Optional, Any
+from math import cos, pi, sqrt, log
+
 
 def exp_linear_regress(x: np.ndarray, y: np.ndarray, gamma: float = 0.9) -> np.ndarray:
 	assert len(x) == len(y)
@@ -70,10 +74,78 @@ def t_linear_regression(x: np.ndarray, y: np.ndarray, lr: float = 0.01, momentum
 		loss.backward()
 		optimiser.step()
 		optimiser.zero_grad()
-		if (step + 1) % 100 == 0:
-			torch.mps.synchronize()
 	A = model.lin_reg.weight.detach().cpu().double().numpy() * y_scale[:, None] / x_scale
 	b = model.lin_reg.bias.detach().cpu().double().numpy() * y_scale + y_centre - A @ x_centre
 	L = model.inv_chol().detach().cpu().double().numpy()
 	vol = np.linalg.inv(L.T @ L) * np.outer(y_scale, y_scale)
+	return (A, b, vol)
+
+# what we're REALLY going to have to use is this:
+# let A = U∑(Vt), U, V orthogonal matrices, ∑ a (basically) diagonal matrix
+# let A' = V(∑'-1)(Ut), ∑'-1 the matrix that is ∑t and all nonzero values on its diagonal being inverted
+# we compute log t_p(|(I - A'A)v|^2/o) - log o and then minimise over the EV of this.
+# ggs
+
+class lin_autoencoder(nn.Module):
+	def __init__(self, real_dims: int, hidden_dims: int) -> None:
+		super().__init__()
+		self.real_dims: int = real_dims
+		self.hidden_dims: int = hidden_dims
+		self.eps: float = 1e-8
+		self.A: nn.Parameter = nn.Parameter(torch.linalg.qr(torch.randn(real_dims, hidden_dims)).Q)
+		self.sigma: nn.Parameter = nn.Parameter(torch.randn(()))
+		self.nu: float = 2
+		self.p: float = float(real_dims)
+	def forward(self, x: Float[torch.Tensor, "t real_dims"]) -> Float[torch.Tensor, ""]:
+		orthog: Float[torch.Tensor, "hidden_dims real_dims"] = torch.linalg.qr(self.A).Q
+		residual: Float[torch.Tensor, "t real_dims"] = x @ (torch.eye(self.real_dims, device = self.A.device) - orthog @ orthog.T).T / self.sigma.exp()
+		cross_residual: Float[torch.Tensor, "t"] = residual.pow(2).sum(dim = tuple(i for i in range(x.ndim) if i != 0))
+		return (0.5 * (self.nu + self.p) * torch.log1p(cross_residual / self.nu)).mean() + self.p * self.sigma
+
+def lr_cosine_schedule(t: int, amin: float, amax: float, Tw: int, Tc: int) -> float:
+	if t < Tw:
+		return (t * amax / Tw)
+	elif t < Tc:
+		return amin + 0.5 * (1 + cos((t - Tw) * pi /(Tc - Tw))) * (amax - amin)
+	else:
+		return amin
+
+class orthog_sgd(optim.Optimizer):
+	def __init__(self, params, lr: float = 1e-3):
+		if lr < 0:
+			raise ValueError(f"Invalid learning rate: {lr}")
+		defaults = {"lr" : lr}
+		super().__init__(params, defaults)
+	def step(self, closure: Optional[Callable] = None, scheduler: Optional[Callable] = None):
+		for group in self.param_groups:
+			loss = None if closure is None else closure()
+			schedule_func = scheduler if scheduler is not None else lambda x, _: x
+			lr = group["lr"]
+			p: torch.Tensor
+			for p in group["params"]:
+				if p.grad is None:
+					continue
+				state = self.state[p]
+				t = state.get("t", 0)
+				lr = schedule_func(lr, t)
+				grad = p.grad.data
+				p.data -= lr * grad
+				p.data = torch.linalg.qr(p.data).Q
+				state["t"] = t + 1
+		return None
+
+def t_pca(x: np.ndarray, hidden_dim: int, lr: float = 0.01, momentum: float = 0.01, weight_decay: float = 0.0, steps: int = 4000, debug: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+	model: lin_autoencoder = lin_autoencoder(x.shape[1], hidden_dim).float().to("mps")
+	optimiser: optim.Optimizer = orthog_sgd(model.parameters(), lr = lr)
+	x_centre, _ = _robust_scale(x)
+	x1 = torch.tensor((x - x_centre), dtype = torch.float32, device = "mps")
+	model.train()
+	for step in range(steps):
+		loss: torch.Tensor = model(x1)
+		loss.backward()
+		optimiser.step()
+		optimiser.zero_grad()
+	A = model.A.detach().cpu().double().numpy()
+	b = x_centre
+	vol = model.sigma.detach().cpu().double().numpy()
 	return (A, b, vol)
